@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.5.5 — 2026-12-13
+
+- **Admits harness `0.3.0-rc.1`, after following the drift that release
+  actually carries.** `pnpm run check:contract 0.2.3-alpha.2 0.3.0-rc.1`
+  answers *not contract identical* — ten packages with findings — so this was
+  not a version-support bump (ADR 0009). What moved, and why nothing else had
+  to:
+  - **pi-ai generation.** `@deepseek-ai/dsh-llm-pi-ai` moves its dependency
+    from `^1.3.0` to `^1.9.0`, and this route streams through its own pi-ai
+    copy, so `dependencies["@earendil-works/pi-ai"]` moves to `^1.9.0` with
+    it (resolved `1.10.0`). `check:pi-ai` reads `^1.9.0 overlaps
+    @deepseek-ai/dsh-llm-pi-ai@0.3.0-rc.1 (installed dev dependency)
+    (^1.9.0)`.
+  - **`dsh-llm` gained `INVALID_TOOL_ARGUMENTS` and `isModelInCatalog`.** Both
+    are additive; this route already throws built-in `LlmError` codes and
+    never calls the new catalog predicate.
+  - **`dsh-web-app` still declares the `connection` row with
+    `inject: [webStartup]`.** The bundle patch is unchanged, and
+    `tests/composition.test.ts` re-proves it against the installed
+    composition.
+  - **`dsh-client-connection` moved its RPC/bridge files.** The
+    `connection.rpc.handle(channel, handler)` registration and the
+    `{ok:true,value}` / `{ok:false,error}` reply envelope this route uses are
+    unchanged, and the 15 RPC tests run against the new package.
+  - **The remaining findings are publishing metadata** — package `version`
+    and dependency pins on the `0.3.0-rc.1` train, plus a new
+    `presets/chat.patch.yml` in `dsh-web-app`. No export this plugin imports
+    disappeared.
+- Development dependencies move to harness `0.3.0-rc.1` and cordis `4.2.0`;
+  the release-age exemptions in `pnpm-workspace.yaml` move with the pin.
+- **`engines.dsh` moves to `>=0.3.0-rc.1`, and the `0.2.x` verdicts become
+  `incompatible`.** The route streams through its own pi-ai copy, and this
+  build now declares the `1.9` generation the `0.3.0-rc.1` adapter speaks; a
+  `0.2.x` host ships the `1.3` generation, so admitting it would claim an
+  alignment this release does not prove. Hosts on `0.2.x` keep `0.5.4`.
+- Verification for this release: `typecheck`, `test` (221 passed), `build`,
+  `check:pi-ai`, and `pack:check`.
+- Migration: upgrade DSH to `0.3.0-rc.1` before installing this release. The
+  provider id, settings namespace, credential reference, model catalog, both
+  UI seats, and the `usage/read` wire shape are unchanged.
+
 ## 0.5.4 — 2026-11-26
 
 - Restores startup on DSH `0.2.3-alpha.2`: the plugin validates API keys without importing the removed LLM helper. Credential references, stored values and error codes are unchanged.
