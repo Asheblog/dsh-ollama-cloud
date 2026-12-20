@@ -72,8 +72,20 @@ window.__ModuleLoader__.load({
      * also the rate the endpoint's own documentation recommends.
      */
     const RETRY_MS = 60 * 1000
-    /** Window display order; the first one present is the primary window. */
+    /** Window display order in the card and expanded panel. */
     const WINDOW_ORDER = ['monthly', 'session', 'weekly']
+    /**
+     * Which windows gate each window's usable allowance. A session cannot be
+     * used once the weekly or monthly allowance is exhausted, while an
+     * exhausted session leaves the weekly meter itself unchanged. Broader
+     * windows come first so a tie without a disclosed reset falls back to the
+     * broadest binding cadence.
+     */
+    const WINDOW_GATES = {
+      monthly: ['monthly'],
+      weekly: ['monthly', 'weekly'],
+      session: ['monthly', 'weekly', 'session'],
+    }
     /** Remaining percentages at or under this point flip the meter's severity. */
     const WARN_REMAINING = 20
     /** Fallback reset cadences when the endpoint discloses no reset instant. */
@@ -105,6 +117,11 @@ window.__ModuleLoader__.load({
         usageKeyConfigured: '已配置',
         usageKeyMissing: '未配置',
         usageKeyFailed: '保存失败：{message}',
+        usageLimitedByMonthly: '受月度用量约束',
+        usageLimitedByWeekly: '受周用量约束',
+        usageExhaustedByMonthly: '月度用量已用尽',
+        usageExhaustedByWeekly: '周用量已用尽',
+        usageExhausted: '额度已用尽',
         usageSidebarLabel: 'Ollama Cloud 额度',
         usageSidebarUnavailable: '额度不可用',
         usageSidebarHint: '点击查看分窗口用量',
@@ -134,6 +151,11 @@ window.__ModuleLoader__.load({
         usageKeyConfigured: 'Configured',
         usageKeyMissing: 'Not configured',
         usageKeyFailed: 'Save failed: {message}',
+        usageLimitedByMonthly: 'Limited by monthly usage',
+        usageLimitedByWeekly: 'Limited by weekly usage',
+        usageExhaustedByMonthly: 'Monthly limit reached',
+        usageExhaustedByWeekly: 'Weekly limit reached',
+        usageExhausted: 'Quota exhausted',
         usageSidebarLabel: 'Ollama Cloud quota',
         usageSidebarUnavailable: 'Quota unavailable',
         usageSidebarHint: 'Open the per-window usage',
@@ -314,13 +336,110 @@ window.__ModuleLoader__.load({
         : t('usageResetsEveryHours', { count: String(fallback.hours) })
     }
 
-    /** The window the compact sidebar row reports: the first one the endpoint sent. */
-    function primaryWindow(windows) {
-      for (const id of WINDOW_ORDER) {
-        const found = windows.find((window) => window.id === id)
-        if (found !== undefined) return found
+    /** A window's reset instant in milliseconds, when it disclosed a valid one. */
+    function resetTimeOf(window) {
+      if (typeof window.resetsAt !== 'string') return undefined
+      const parsed = Date.parse(window.resetsAt)
+      return Number.isNaN(parsed) ? undefined : parsed
+    }
+
+    /**
+     * Effective allowance across gating windows: the tightest consumed
+     * fraction wins, and when several windows tie, the reset that comes last
+     * decides when access resumes. A window without a disclosed reset keeps the
+     * fallback cadence of whichever binding window governs it.
+     */
+    function effectiveQuota(gates) {
+      if (gates.length === 0) return undefined
+      let usedFraction = gates[0].usedFraction
+      for (const gate of gates) {
+        if (gate.usedFraction > usedFraction) usedFraction = gate.usedFraction
       }
+      const binding = gates.filter((gate) => gate.usedFraction === usedFraction)
+      // A binding window whose reset is unknown must not be given a narrower
+      // window's known clock: the broader window may stay shut longer. Fall
+      // back to the broadest binding window's documented cadence instead.
+      const unknownReset = binding.find((candidate) => resetTimeOf(candidate) === undefined)
+      let gate = unknownReset
+      if (gate === undefined) {
+        gate = binding[0]
+        let latest = resetTimeOf(gate)
+        for (const candidate of binding) {
+          const at = resetTimeOf(candidate)
+          if (at === undefined) continue
+          if (latest === undefined || at > latest) {
+            gate = candidate
+            latest = at
+          }
+        }
+      }
+      return { usedFraction, remaining: remainingPercent(usedFraction), gate }
+    }
+
+    /**
+     * Effective allowance across every window the endpoint reported: what the
+     * sidebar's single meter can honestly call "left". The first window present
+     * is not enough: a full session is still unusable when the week is spent.
+     */
+    function quotaSummary(windows) {
+      const gates = WINDOW_GATES.session
+        .map((id) => windows.find((window) => window.id === id))
+        .filter((window) => window !== undefined)
+      return effectiveQuota(gates)
+    }
+
+    /**
+     * Effective allowance of one meter. It is capped by itself and every
+     * broader window; `blockedBy` names a broader window that is consuming the
+     * allowance faster, so the row can explain why its own number is not the
+     * one that applies.
+     */
+    function windowQuota(windows, id) {
+      const own = windows.find((window) => window.id === id)
+      const gateIds = WINDOW_GATES[id]
+      if (own === undefined || gateIds === undefined) return undefined
+      const gates = gateIds
+        .map((gateId) => windows.find((window) => window.id === gateId))
+        .filter((window) => window !== undefined)
+      const quota = effectiveQuota(gates)
+      if (quota === undefined) return undefined
+      const blockedBy = quota.gate.id !== own.id ? quota.gate.id : undefined
+      return blockedBy === undefined ? quota : { ...quota, blockedBy }
+    }
+
+    /**
+     * Copy key for a broader window that is limiting another row. "Limit
+     * reached" is reserved for an exhausted cap; a partially used broader
+     * window constrains the row without having reached its limit.
+     */
+    function blockerCopyKey(id, exhausted) {
+      if (id === 'monthly') return exhausted ? 'usageExhaustedByMonthly' : 'usageLimitedByMonthly'
+      if (id === 'weekly') return exhausted ? 'usageExhaustedByWeekly' : 'usageLimitedByWeekly'
       return undefined
+    }
+
+    /** One meter's hint: why it is capped, plus when the binding window resets. */
+    function windowHintOf(windows, id, t) {
+      const quota = windowQuota(windows, id)
+      if (quota === undefined) return undefined
+      const parts = []
+      if (quota.blockedBy !== undefined) {
+        const key = blockerCopyKey(quota.blockedBy, quota.remaining <= 0)
+        if (key !== undefined) parts.push(t(key))
+      }
+      const reset = resetLabelOf(quota.gate, t)
+      if (reset !== undefined) parts.push(reset)
+      return parts.length === 0 ? undefined : parts.join(' · ')
+    }
+
+    /** The sidebar summary's hint: exhaustion, plus the reset that lifts it. */
+    function summaryHintOf(summary, t) {
+      if (summary === undefined) return undefined
+      const parts = []
+      if (summary.remaining <= 0) parts.push(t('usageExhausted'))
+      const reset = resetLabelOf(summary.gate, t)
+      if (reset !== undefined) parts.push(reset)
+      return parts.length === 0 ? undefined : parts.join(' · ')
     }
 
     /** One shared snapshot store: both seats read it, either can refresh it. */
@@ -436,8 +555,10 @@ window.__ModuleLoader__.load({
 
     /** One meter with its always-visible numeric label. */
     function Meter(props) {
-      const remaining = remainingPercent(props.window.usedFraction)
+      const quota = props.quota
+      const remaining = quota.remaining
       const severity = severityOf(remaining)
+      const hintId = React.useId()
       return h(
         'div',
         { className: 'dshoc-window' },
@@ -449,14 +570,19 @@ window.__ModuleLoader__.load({
         ),
         h(
           'div',
-          { className: 'dshoc-meter', role: 'img', 'aria-label': props.label + ': ' + props.valueText },
+          {
+            className: 'dshoc-meter',
+            role: 'img',
+            'aria-label': props.label + ': ' + props.valueText,
+            'aria-describedby': props.hint === undefined ? undefined : hintId,
+          },
           h(
             'div',
             { className: 'dshoc-meter-track', 'data-severity': severity },
             h('div', { className: 'dshoc-meter-fill', style: { width: String(100 - remaining) + '%' } }),
           ),
         ),
-        props.hint === undefined ? null : h('p', { className: 'dshoc-hint' }, props.hint),
+        props.hint === undefined ? null : h('p', { className: 'dshoc-hint', id: hintId }, props.hint),
       )
     }
 
@@ -562,15 +688,17 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'dshoc-windows', key: 'windows' },
-            windows.map((window) =>
-              h(Meter, {
+            windows.map((window) => {
+              const quota = windowQuota(windows, window.id)
+              if (quota === undefined) return null
+              return h(Meter, {
                 key: window.id,
-                window,
+                quota,
                 label: t(windowCopyKey(window.id)),
-                valueText: t('usageRemaining', { percent: String(remainingPercent(window.usedFraction)) }),
-                hint: resetLabelOf(window, t),
-              }),
-            ),
+                valueText: t('usageRemaining', { percent: String(quota.remaining) }),
+                hint: windowHintOf(windows, window.id, t),
+              })
+            }),
           ),
         )
       }
@@ -643,15 +771,16 @@ window.__ModuleLoader__.load({
       // A row that lost the surface *after* a good read keeps its numbers, so
       // this hides the dead row, not a stale one (issue #1).
       if (state.status === 'unsupported' && windows.length === 0) return null
-      const primary = primaryWindow(windows)
-      const remaining = primary === undefined ? undefined : remainingPercent(primary.usedFraction)
+      const summary = quotaSummary(windows)
+      const remaining = summary === undefined ? undefined : summary.remaining
       const severity = remaining === undefined ? 'none' : severityOf(remaining)
       const valueText = remaining === undefined
         ? t('usageSidebarUnavailable')
         : t('usageRemaining', { percent: String(remaining) })
       const label = t('usageSidebarLabel')
       const accessible = label + ': ' + valueText
-      const hint = primary === undefined ? undefined : resetLabelOf(primary, t)
+      const hint = summaryHintOf(summary, t)
+      const accessibleWithHint = hint === undefined ? accessible : accessible + ' · ' + hint
       // `wide` is false in the 56px rail, where the text would not fit.
       const rail = props.wide === false
 
@@ -677,8 +806,8 @@ window.__ModuleLoader__.load({
               type: 'button',
               className: 'dshoc-rail-button',
               'aria-expanded': open,
-              'aria-label': accessible,
-              title: accessible,
+              'aria-label': accessibleWithHint,
+              title: accessibleWithHint,
               onClick: () => setOpen(!open),
             },
             bar,
@@ -735,15 +864,17 @@ window.__ModuleLoader__.load({
           ),
         ),
         windows.length > 0
-          ? windows.map((window) =>
-              h(Meter, {
+          ? windows.map((window) => {
+              const quota = windowQuota(windows, window.id)
+              if (quota === undefined) return null
+              return h(Meter, {
                 key: window.id,
-                window,
+                quota,
                 label: t(windowCopyKey(window.id)),
-                valueText: t('usageRemaining', { percent: String(remainingPercent(window.usedFraction)) }),
-                hint: resetLabelOf(window, t),
-              }),
-            )
+                valueText: t('usageRemaining', { percent: String(quota.remaining) }),
+                hint: windowHintOf(windows, window.id, t),
+              })
+            })
           : h('p', { className: 'dshoc-hint', title: diagnosticOf(state) }, panelEmptyText(state, t)),
         state.status === 'unsupported' && windows.length > 0
           ? h('p', { className: 'dshoc-hint' }, t('usageUnsupported'))
@@ -824,12 +955,16 @@ window.__ModuleLoader__.load({
         formatClock,
         POLL_MS,
         pollIntervalFor,
-        primaryWindow,
+        quotaSummary,
+        SidebarQuotaPanel,
         remainingPercent,
         resetLabelOf,
         RETRY_MS,
         severityOf,
+        summaryHintOf,
         windowCopyKey,
+        windowHintOf,
+        windowQuota,
       },
     }
   },

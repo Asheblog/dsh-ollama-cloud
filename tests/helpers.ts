@@ -264,11 +264,15 @@ export interface ClientBundle {
     POLL_MS: number
     formatClock: (iso: string) => string | undefined
     isNeedsRestart: (message: unknown) => boolean
-    primaryWindow: (windows: Array<{ id: string }>) => { id: string } | undefined
+    quotaSummary: (windows: Array<Record<string, unknown>>) => Record<string, unknown> | undefined
     remainingPercent: (used: number) => number
     resetLabelOf: (window: Record<string, unknown>, t: Translate) => string | undefined
     severityOf: (remaining: number) => string
+    summaryHintOf: (summary: Record<string, unknown> | undefined, t: Translate) => string | undefined
+    SidebarQuotaPanel: (props: Record<string, unknown>) => React.ReactElement
     windowCopyKey: (id: string) => string
+    windowHintOf: (windows: Array<Record<string, unknown>>, id: string, t: Translate) => string | undefined
+    windowQuota: (windows: Array<Record<string, unknown>>, id: string) => Record<string, unknown> | undefined
   }
 }
 

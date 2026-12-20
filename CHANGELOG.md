@@ -1,5 +1,88 @@
 # Changelog
 
+## 0.5.7 — 2026-12-20
+
+- **Fixes the quota panel reporting 100% left while the account is blocked by
+  an exhausted weekly limit.** `GET /api/balance` reports each window
+  independently; a real read returned `session.remaining_percent: 100` together
+  with `weekly.remaining_percent: 0`. The sidebar picked the first window in
+  display order and showed a full blue 100% bar with the session reset, and the
+  expanded card also labelled the session "100% left" — while Ollama's own usage
+  page said "Weekly limit reached".
+  - The browser half now derives the **effective** allowance across nested
+    gating windows (monthly gates weekly and session; weekly gates session; an
+    exhausted session does not rewrite the weekly meter). The sidebar summary is
+    the tightest reported window, shows 0% with the red severity, and ties wait
+    for the latest reset. Effective rows name the broader window constraining
+    them (`Limited by weekly usage` / `受周用量约束`, and likewise for monthly),
+    switch to `Weekly limit reached` / `周用量已用尽` only once that cap is
+    actually exhausted, and show the reset that lifts the block. A binding
+    window with no disclosed reset falls back to its documented cadence instead
+    of borrowing a narrower window's clock.
+  - The host wire contract is unchanged (`fetchedAt` + raw per-window
+    `usage`), so existing snapshots and ecosystem readers keep working.
+  - `pnpm run check:live` now prints the effective share and fails if it exceeds
+    any raw window.
+  - New bilingual ADR: [docs/adr/0010-effective-allowance-across-windows.md](docs/adr/0010-effective-allowance-across-windows.md)
+    (Chinese: [0010-effective-allowance-across-windows.zh.md](docs/adr/0010-effective-allowance-across-windows.zh.md)).
+- Verification for this release: `typecheck`, `test` (229 passed), `build`,
+  `check:pi-ai`, `pack:check`, and live `check:live` against the account's real
+  `/balance` response.
+- Migration: none. Upgrade without configuration changes; the 0.5.6 harness
+  compatibility entry (DSH `0.3.0-rc.1` through `0.3.0-rc.4`) is included in
+  this release.
+
+## 0.5.6 — 2026-12-18
+
+- **Admits harness `0.3.0-rc.4` — and records `0.3.0-rc.2` and
+  `0.3.0-rc.3` as compatible — after following the drift those releases
+  actually carry.** `pnpm run check:contract 0.3.0-rc.1 0.3.0-rc.4` still
+  answers *not contract identical* — ten packages with findings — and the
+  intermediate comparisons `rc.1 → rc.2` and `rc.2 → rc.3` are not identical
+  either, so this is not a version-support bump (ADR 0009). `rc.3 → rc.4`,
+  by contrast, is contract identical. What moved, and why nothing else had
+  to:
+  - **pi-ai generation is unchanged.** Between `rc.1` and `rc.4`,
+    `@deepseek-ai/dsh-llm-pi-ai`'s `src/catalog.ts` changes only a comment
+    link path (`.agents/notes/implemented/...` → `.../archived/...`). No
+    runtime code, type, or export moved, the dependency is still `^1.9.0`,
+    and `check:pi-ai` still reads `^1.9.0 overlaps
+    @deepseek-ai/dsh-llm-pi-ai@0.3.0-rc.4 (installed dev dependency)
+    (^1.9.0)`; the resolved pi-ai is still `1.10.0`.
+  - **`dsh-web-app` kept its boot contract and gained optional rows.**
+    `cordis.patch.yml`, `lib/index.js`, and `lib/startup.js` are
+    byte-identical across `rc.1 → rc.4`, and the `connection` row is still
+    declared with `inject: [webStartup]`. `dsh-web-app` now ships
+    `cua.patch.yml` (listed in `dsh.bundle.patch` and exported), and
+    `presets/chat.patch.yml` gained `optional-working-directory-context` and
+    `tool-registry-native` (its tool allow-list is `web_search` and
+    `web_fetch`). The package also declares the new CUA dependencies and
+    lists `dsh-cua-macos` / `dsh-cua-windows` under `optionalDependencies`.
+    None of this touches this plugin's bundle patch, which is unchanged; the
+    eight composition tests re-prove the patch against the installed `rc.4`
+    composition.
+  - **The other packages are publishing metadata.** Their findings are README
+    text and dependency pins on the `0.3.0-rc.4` train (`cordis ~4.2.1`,
+    `cordis-plugin-loader ~1.2.1`, `schemastery ~3.20.1`). No export this
+    plugin imports disappeared and no runtime file changed.
+- Development dependencies move to harness `0.3.0-rc.4`, cordis `4.2.1`,
+  cordis-plugin-loader `1.2.1`, and schemastery `3.20.1`; the release-age
+  exemptions in `pnpm-workspace.yaml` move with the pin, and `pnpm install`
+  added nine exemptions for the new CUA / working-directory dependencies.
+- `dsh.compatibility.dshReleases` records `0.3.0-rc.2`, `0.3.0-rc.3`, and
+  `0.3.0-rc.4` as `compatible`. **`engines.dsh` stays `>=0.3.0-rc.1`** — the
+  floor did not move. The `0.2.x` verdicts remain `incompatible`; hosts on
+  `0.2.x` keep `0.5.4`.
+- No `src/`, `cordis.patch.yml`, or test changed. The provider id, settings
+  namespace, credential reference, model catalog, both UI seats, and the
+  `usage/read` wire shape are unchanged.
+- Verification for this release: `typecheck`, `test` (221 passed),
+  `build`, `check:pi-ai`, and `pack:check`.
+- Migration: none for hosts already on `0.3.0-rc.1`; upgrading DSH to
+  `0.3.0-rc.4` before installing this release is the supported path.
+  Existing Ollama settings carry over when the new bundle replaces the old
+  one.
+
 ## 0.5.5 — 2026-12-13
 
 - **Admits harness `0.3.0-rc.1`, after following the drift that release

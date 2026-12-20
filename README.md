@@ -97,15 +97,24 @@ The plugin ships a browser half that renders in the host's own surfaces — no
 separate page, and no provider-UI shell plugin needed:
 
 - **Models page card**: inside the Ollama Cloud row (`Settings → Models`), one
-  meter per billing window the plan has, each with its remaining share and reset
-  line, the write-only **API key** field, and a refresh button.
+  meter per billing window the plan has, each with its effective remaining share
+  and reset line, the write-only **API key** field, and a refresh button. A
+  session constrained by a partially used weekly or monthly allowance says
+  `Limited by weekly usage` / `Limited by monthly usage`; once that broader cap
+  is exhausted it shows `0% left` with `Weekly limit reached` / `Monthly limit
+  reached` and the reset that actually lifts the block, not a misleading 100%.
 - **Sidebar row**: a compact remaining-quota progress bar under the session
   list — the label and percentage on one line, the bar beneath it, filled with
   what is *left* and graded by the remaining share (`ok` / `warn` / `critical`)
-  so a shrinking bar reads the same way as the number. Click it for the
-  per-window detail; a hover title carries the reset line. It refreshes when the
-  sidebar mounts and every 15 minutes after that, and the collapsed 56px rail
-  keeps the mini bar plus the percentage with no label.
+  so a shrinking bar reads the same way as the number. The summary reports the
+  **effective** allowance across every window: the tightest reported window
+  wins, and on a tie the reset that comes last is shown, because access cannot
+  resume until every binding window has rolled over. Click it for the per-window
+  detail; the hint line under the bar carries the reset time and any
+  broader-window constraint (the collapsed 56px rail keeps the mini bar plus the
+  percentage with no visible label, and puts the same text in its accessible
+  name/title). It refreshes when the sidebar mounts and every 15 minutes after
+  that.
 
 The card reads the account's allowance from `GET <base>/balance` through this
 plugin's own host channel (`/ollama-cloud`), so the API key stays on the host
@@ -119,7 +128,8 @@ A read that fails transiently (a reset connection, a rate limit, a 5xx from the
 endpoint or from something in front of it) is retried once, and a failed row
 polls every minute until it recovers, because one bad moment should not leave a
 wrong number on screen for a whole cadence. Hover a failure line to see the
-machine diagnostic behind it.
+machine diagnostic behind it. Effective quota and the gating hierarchy are
+recorded in [ADR 0010](docs/adr/0010-effective-allowance-across-windows.md).
 
 > The usage channel needs the composition's `connection` row to inject
 > `webServer`; this bundle's patch adds that (profiles without a connection row
@@ -194,9 +204,9 @@ Both share the route's credential reference and `baseURL`. Requests carry the cr
 
 ## Compatibility
 
-- Version 0.5.5 supports DSH `0.3.0-rc.1` and requires it: `engines.dsh` is `>=0.3.0-rc.1`, and the `0.2.x` verdicts in the compatibility matrix are `incompatible`. The floor moved because this build declares the pi-ai `1.9` generation the `0.3.0-rc.1` adapter speaks, while a `0.2.x` host ships `1.3`; hosts on `0.2.x` keep `0.5.4`. The per-release verdicts live in `dsh.compatibility.dshReleases`, and a future regression is recorded in `dsh.compatibility.blocklist`.
+- Version 0.5.7 supports DSH `0.3.0-rc.1` through `0.3.0-rc.4`: `engines.dsh` stays `>=0.3.0-rc.1`, and the `0.3.0-rc.1`–`rc.4` verdicts in the compatibility matrix are `compatible` while the `0.2.x` verdicts are `incompatible`. `rc.2`–`rc.4` move only documentation, dependency changes, and additive `dsh-web-app` CUA/preset patch rows; the `connection` row this bundle patches and the pi-ai `1.9` generation are unchanged, so the floor did not move. Hosts on `0.2.x` keep `0.5.4`. The per-release verdicts live in `dsh.compatibility.dshReleases`, and a future regression is recorded in `dsh.compatibility.blocklist`.
 - **The bundle patch follows the composition's `connection` row.** `connection.rpc.handle()` mounts a channel through that row's own `webServer` — a caller that injects `webServer` on its own row still throws `cannot get property "webServer" without inject` — so this bundle restates the row's `inject` list with `webServer` added. That list also carries the row's startup dependency, and that one is the composition's to change: the `0.2.0` line injects `webRuntime`, `0.2.1-rc.1` injects `webStartup`. A stale name there does not fail a request; it makes a required row wait forever and fails the whole boot, which is why `pnpm test` compares this patch with the installed `@deepseek-ai/dsh-web-app` composition (`tests/composition.test.ts`) and `engines.dsh` admits only the releases whose row injects `webStartup`. Rationale and rejected alternatives: [ADR 0008](docs/adr/0008-composition-patch-follows-the-startup-service.md).
-- Runtime dependency: `@earendil-works/pi-ai`, declared at the generation the installed harness speaks (`^1.9.0` for harness `0.3.0-rc.1`; the lockfile resolves `1.10.0`, a later minor that range admits). pi-ai is **not** a host-shared package, so this copy and the harness's own only agree while their generations do. The route normalizes the request context at its own boundary, which is the contract that changed between harness generations, so a `0.3.0-rc.1` host drives it natively and the shim still absorbs a pre-0.87 context from an older one; `pnpm check` and the scheduled `pi-ai-drift` workflow fail when the two declared ranges admit no common version, and the plugin logs one mount-time warning when it can reach the installed harness's declaration and this build falls outside it (best-effort: a host that hides its manifest reads as silence, and CI is the reliable signal). Rationale: [ADR 0004](docs/adr/0004-pi-ai-generation-alignment.md).
+- Runtime dependency: `@earendil-works/pi-ai`, declared at the generation the installed harness speaks (`^1.9.0` for harness `0.3.0-rc.1` through `0.3.0-rc.4`; the lockfile resolves `1.10.0`, a later minor that range admits). pi-ai is **not** a host-shared package, so this copy and the harness's own only agree while their generations do. The route normalizes the request context at its own boundary, which is the contract that changed between harness generations, so a `0.3.0-rc.1`–`0.3.0-rc.4` host drives it natively and the shim still absorbs a pre-0.87 context from an older one; `pnpm check` and the scheduled `pi-ai-drift` workflow fail when the two declared ranges admit no common version, and the plugin logs one mount-time warning when it can reach the installed harness's declaration and this build falls outside it (best-effort: a host that hides its manifest reads as silence, and CI is the reliable signal). Rationale: [ADR 0004](docs/adr/0004-pi-ai-generation-alignment.md).
 - Protocol translation, streaming, replay, and tool calls are delegated wholesale to the official `@deepseek-ai/dsh-llm-pi-ai` `PiAiAdapter`; this plugin contributes Ollama-specific connection facts, the model catalog, and level metadata. Rationale: [ADR 0001](docs/adr/0001-delegate-chat-to-official-pi-ai-adapter.md).
 - The browser half renders only in host slots (`settings.models.provider-card`, `sidebar.footer.action`) with host theme tokens, declares `connection` in its `inject`, and requires no other client package: the usage channel (`/ollama-cloud` + `usage/read`) is the plugin's own, so no provider-UI shell has to exist for the card to work.
 - Known limits: Ollama's OpenAI-compatible surface supports neither `tool_choice` nor `logprobs`, and reports no prompt-cache statistics; usage is whatever it actually returns. The catalog cache holds one endpoint at a time — pointing `baseURL` at a second endpoint serves the shipped snapshot until that endpoint answers.

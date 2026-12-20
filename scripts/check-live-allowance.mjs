@@ -5,7 +5,8 @@
  * The account's own `GET <base>/balance` answer travels the whole real path —
  * the host decode (`lib/rpc.js` → `lib/usage.js`), the wire projection, and the
  * browser half's own decoder loaded from `client/client.js` the way the host
- * loader loads it — and each window's remaining share is printed.
+ * loader loads it — and each window's remaining share plus the effective quota
+ * across the gating windows is printed.
  *
  * This exists because every unit test in this repository pins a *mock*, and a
  * mock is written from the same assumption as the code it feeds: the suite can
@@ -104,13 +105,30 @@ if (decoded.status === 'unsupported') {
 }
 
 let failures = 0
+const rawRemaining = new Map()
 for (const window of decoded.usage.windows) {
   const remaining = bundle.internals.remainingPercent(window.usedFraction)
+  rawRemaining.set(window.id, remaining)
   const reset = window.resetsAt === undefined ? 'no instant reported' : `resets ${window.resetsAt}`
   console.log(`  ${window.id.padEnd(7)} remaining ${String(remaining).padStart(5)}%   ${reset}`)
   if (!Number.isFinite(remaining) || remaining < 0 || remaining > 100) {
     console.error(`check-live-allowance: ${window.id} decoded to an impossible share (${remaining}%)`)
     failures += 1
+  }
+}
+const summary = bundle.internals.quotaSummary(decoded.usage.windows)
+if (summary !== undefined) {
+  const reset = summary.gate.resetsAt === undefined ? 'no instant reported' : `resets ${summary.gate.resetsAt}`
+  console.log(`  effective remaining ${String(summary.remaining).padStart(5)}%   limited by ${summary.gate.id}; ${reset}`)
+  if (!Number.isFinite(summary.remaining) || summary.remaining < 0 || summary.remaining > 100) {
+    console.error(`check-live-allowance: effective quota decoded to an impossible share (${summary.remaining}%)`)
+    failures += 1
+  }
+  for (const [id, remaining] of rawRemaining) {
+    if (summary.remaining > remaining) {
+      console.error(`check-live-allowance: effective quota (${summary.remaining}%) exceeds ${id} (${remaining}%)`)
+      failures += 1
+    }
   }
 }
 if (failures > 0) process.exit(1)

@@ -95,10 +95,11 @@ Ollama 只支持布尔思考开关的模型（如 `kimi-k2.6`、`gemma4:31b`）�
 
 插件带一个浏览器半侧，直接渲染在宿主自己的界面里——不另开页面，也不需要任何供应商 UI 壳插件：
 
-- **Models 页卡片**：`设置 → Models` 的 Ollama Cloud 行内，套餐实际拥有的每个计费窗口一条 meter（剩余百分比 + 重置时间），**只写**的 API Key 输入框，以及刷新按钮。
-- **侧栏行**：会话列表下方一条紧凑的剩余额度**进度条**——上行是名称与百分比，下行是进度条；条内填充的是**剩余**份额，颜色随剩余档位变化（充足 / 偏低 / 告急），因此条越短数字越小，两者读起来一致。点击展开分窗口详情；悬停标题里带重置时间。侧栏挂载时拉一次，之后每 15 分钟刷新一次；收起成 56px 轨道时只保留迷你进度条与百分比。
+- **Models 页卡片**：`设置 → Models` 的 Ollama Cloud 行内，套餐实际拥有的每个计费窗口一条 meter（**有效**剩余百分比 + 重置时间），**只写**的 API Key 输入框，以及刷新按钮。会话窗口若受尚未耗尽的周/月度用量约束，会写明 `受周用量约束` / `受月度用量约束`；当更宽的额度确实耗尽时显示 `剩余 0%` 与 `周用量已用尽` / `月度用量已用尽`，并给出真正解除限制的重置时间，而不是误导性的 100%。
+- **侧栏行**：会话列表下方一条紧凑的剩余额度**进度条**——上行是名称与百分比，下行是进度条；条内填充的是**剩余**份额，颜色随剩余档位变化（充足 / 偏低 / 告急），因此条越短数字越小，两者读起来一致。总览报告所有窗口共同约束下的**有效**额度：最紧的窗口胜出，多个窗口并列时显示最晚的重置时间，因为必须等每个限制窗口都重置后额度才会恢复。点击展开分窗口详情；进度条下方的提示行带重置时间与更大窗口的约束说明（收起成 56px 轨道时只保留迷你进度条与百分比，同样的文字放进按钮的可访问名称/悬停标题）。侧栏挂载时拉一次，之后每 15 分钟刷新一次。
 
-卡片通过本插件自己的宿主通道（`/ollama-cloud`）从 `GET <base>/balance` 读取账号额度，因此 API Key 始终留在宿主侧、不会进入浏览器。该端点报告的是每个窗口**还剩多少**，面板画的是它的补集；三个窗口里套餐拥有哪几个由端点回答，所以会报告 monthly 窗口的套餐不需要改插件就会多出第三条 meter。本地/自建端点对 `/balance` 返回 404 时显示"此端点不上报云端用量"而不是报错，并且已有快照会继续显示而不是消失。瞬时失败的读取（连接被重置、被限流、端点或其前方任何一跳回 5xx）会自动重试一次；失败的那一行改为每分钟轮询直到恢复——一次瞬时抖动不该让一个错数字在屏幕上挂满整个周期。把鼠标停在失败文案上可以看到它背后的机器诊断。
+卡片通过本插件自己的宿主通道（`/ollama-cloud`）从 `GET <base>/balance` 读取账号额度，因此 API Key 始终留在宿主侧、不会进入浏览器。该端点报告的是每个窗口**还剩多少**，面板画的是它的补集；三个窗口里套餐拥有哪几个由端点回答，所以会报告 monthly 窗口的套餐不需要改插件就会多出第三条 meter。本地/自建端点对 `/balance` 返回 404 时显示"此端点不上报云端用量"而不是报错，并且已有快照会继续显示而不是消失。瞬时失败的读取（连接被重置、被限流、端点或其前方任何一跳回 5xx）会自动重试一次；失败的那一行改为每分钟轮询直到恢复——一次瞬时抖动不该让一个错数字在屏幕上挂满整个周期。把鼠标停在失败文案上可以看到它背后的机器诊断。有效额度与约束层级见
+[ADR 0010](docs/adr/0010-effective-allowance-across-windows.zh.md)。
 
 > 用量通道需要组合里的 `connection` 行注入 `webServer`；本 bundle 的 patch 会补上（没有 connection 行的 profile 会跳过）。安装或更新后请**完整重启一次** Harness——在重启前卡片会自己说明这一点。
 
@@ -170,9 +171,9 @@ Ollama 只支持布尔思考开关的模型（如 `kimi-k2.6`、`gemma4:31b`）�
 
 ## 兼容性
 
-- 插件 0.5.5 支持并要求 DSH `0.3.0-rc.1`：`engines.dsh` 为 `>=0.3.0-rc.1`，兼容矩阵中的 `0.2.x` 版本均标为 `incompatible`。下限上移是因为本构建声明的是 `0.3.0-rc.1` 适配器所说的 pi-ai `1.9` 代际，而 `0.2.x` 宿主带的是 `1.3`；`0.2.x` 用户继续用 0.5.4。逐版本结论见 `dsh.compatibility.dshReleases`；官方新版本若出现回归会记入 `dsh.compatibility.blocklist`。
+- 插件 0.5.7 支持 DSH `0.3.0-rc.1` 至 `0.3.0-rc.4`：`engines.dsh` 保持 `>=0.3.0-rc.1`，兼容矩阵中的 `0.3.0-rc.1`–`rc.4` 为 `compatible`，`0.2.x` 仍为 `incompatible`。`rc.2`–`rc.4` 只改了文档、依赖变更与 `dsh-web-app` 追加的 CUA/preset patch 行；本 bundle 补丁的 `connection` 行与 pi-ai `1.9` 代际未变，所以下限没有移动。`0.2.x` 用户继续用 0.5.4。逐版本结论见 `dsh.compatibility.dshReleases`；官方新版本若出现回归会记入 `dsh.compatibility.blocklist`。
 - **bundle patch 跟随 composition 的 `connection` 行。** `connection.rpc.handle()` 是通过该行自己的 `webServer` 挂载通道的——调用方在自己的行里注入 `webServer` 仍会抛 `cannot get property "webServer" without inject`——所以本 bundle 重述该行的 `inject` 并补上 `webServer`。同一份列表里还带着该行的启动依赖，而那个名字由 composition 决定：`0.2.0` 代注入 `webRuntime`，`0.2.1-rc.1` 注入 `webStartup`。这里的名字过期不会让某个请求失败，而是让一条 required 行永远等待、整个启动失败；因此 `pnpm test` 会把本 patch 与已装 `@deepseek-ai/dsh-web-app` 的 composition 对照（`tests/composition.test.ts`），且 `engines.dsh` 只接受让该行注入 `webStartup` 的版本。设计依据与被否掉的方案见 [ADR 0008](docs/adr/0008-composition-patch-follows-the-startup-service.zh.md)。
-- 运行依赖：`@earendil-works/pi-ai`，声明为已装 Harness 所属的代际（Harness `0.3.0-rc.1` 对应 `^1.9.0`；lockfile 解析到 `1.10.0`，即该范围允许的后续 minor）。pi-ai **不是**宿主共享包，本包这份与 Harness 那份只有代际一致时才彼此吻合。路由在自己的边界上归一化请求上下文——这正是 Harness 两代之间真正变化的那份契约——因此 `0.3.0-rc.1` 代宿主原生匹配，而 shim 仍能吸收旧宿主传来的 pre-0.87 上下文；`pnpm check` 与定时的 `pi-ai-drift` 工作流会在两侧声明区间**无公共版本**时失败；挂载时若插件能读到已装 Harness 的声明、且本构建落在其外，会打一条告警（尽力而为：宿主藏起 manifest 时表现为静默，可靠信号以 CI 为准）。设计依据见 [ADR 0004](docs/adr/0004-pi-ai-generation-alignment.zh.md)。
+- 运行依赖：`@earendil-works/pi-ai`，声明为已装 Harness 所属的代际（Harness `0.3.0-rc.1` 至 `0.3.0-rc.4` 对应 `^1.9.0`；lockfile 解析到 `1.10.0`，即该范围允许的后续 minor）。pi-ai **不是**宿主共享包，本包这份与 Harness 那份只有代际一致时才彼此吻合。路由在自己的边界上归一化请求上下文——这正是 Harness 两代之间真正变化的那份契约——因此 `0.3.0-rc.1`–`0.3.0-rc.4` 代宿主原生匹配，而 shim 仍能吸收旧宿主传来的 pre-0.87 上下文；`pnpm check` 与定时的 `pi-ai-drift` 工作流会在两侧声明区间**无公共版本**时失败；挂载时若插件能读到已装 Harness 的声明、且本构建落在其外，会打一条告警（尽力而为：宿主藏起 manifest 时表现为静默，可靠信号以 CI 为准）。设计依据见 [ADR 0004](docs/adr/0004-pi-ai-generation-alignment.zh.md)。
 - 协议解析、流式转换、回放与工具调用全部委托官方 `@deepseek-ai/dsh-llm-pi-ai` 的 `PiAiAdapter`，本插件只提供 Ollama 特有的连接事实、模型目录与档位元数据。设计依据见 [ADR 0001](docs/adr/0001-delegate-chat-to-official-pi-ai-adapter.zh.md)。
 - 浏览器半侧只占用宿主槽位（`settings.models.provider-card`、`sidebar.footer.action`）、使用宿主主题 token，并在 `inject` 里声明 `connection`；不依赖任何其它客户端包——用量通道（`/ollama-cloud` + `usage/read`）是本插件自己的，因此不需要任何供应商 UI 壳插件存在。
 - 已知限制：Ollama 的 OpenAI 兼容面不支持 `tool_choice`、`logprobs`，也不提供 prompt cache 统计；用量字段以它实际返回的为准。目录缓存一次只保存一个端点——把 `baseURL` 换成另一个端点后，在新端点回答之前走内置快照。

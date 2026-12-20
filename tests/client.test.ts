@@ -2,12 +2,20 @@ import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 
+import { decodeBalanceResponse } from '../src/usage.js'
+import { toWireUsage } from '../src/rpc.js'
 import type { Translate } from './helpers.js'
 import { cardSeat, loadBundle, mountClient, sidebarSeat, translatorFor } from './helpers.js'
 
 const { id: registrationId, module: bundle } = loadBundle()
 const { internals } = bundle
 const t: Translate = translatorFor(bundle)
+const tZh: Translate = (key, params) => {
+  const template = internals.COPY.zh[key] ?? key
+  return params === undefined
+    ? template
+    : template.replace(/\{(\w+)\}/gu, (_match, name: string) => params[name] ?? '')
+}
 
 /** One reply the RPC stub answers with. */
 function rpcStub(reply: unknown) {
@@ -92,6 +100,29 @@ describe('usage decoding', () => {
     })
   })
 
+  it('turns the real /balance body into an exhausted effective snapshot', () => {
+    const snapshot = decodeBalanceResponse({
+      included: {
+        session: { remaining_percent: 100, resets_at: '2026-12-20T17:00:00Z' },
+        weekly: { remaining_percent: 0, resets_at: '2026-12-21T00:00:00Z' },
+      },
+      purchased: { balance_usd: 0 },
+    }, 'https://ollama.com/api/balance', Date.parse('2026-12-20T15:26:32Z'))
+    const decoded = internals.decodeUsageReply({
+      status: 'ok',
+      usage: toWireUsage(snapshot),
+    }) as { usage: { windows: Array<Record<string, unknown>> } }
+    expect(decoded).toMatchObject({
+      usage: {
+        windows: [
+          { id: 'session', usedFraction: 0, resetsAt: '2026-12-20T17:00:00.000Z' },
+          { id: 'weekly', usedFraction: 1, resetsAt: '2026-12-21T00:00:00.000Z' },
+        ],
+      },
+    })
+    expect(internals.quotaSummary(decoded.usage.windows)).toMatchObject({ usedFraction: 1, remaining: 0 })
+  })
+
   it('passes the unsupported marker through and refuses malformed values', () => {
     expect(internals.decodeUsageReply({ status: 'unsupported' })).toEqual({ status: 'unsupported' })
     expect(internals.decodeUsageReply({ status: 'ok', usage: {} })).toBeUndefined()
@@ -136,10 +167,92 @@ describe('pure helpers', () => {
     expect(internals.formatClock('nope')).toBeUndefined()
   })
 
-  it('picks the primary window in display order', () => {
-    expect(internals.primaryWindow([{ id: 'weekly' }, { id: 'session' }])).toEqual({ id: 'session' })
-    expect(internals.primaryWindow([{ id: 'monthly' }, { id: 'session' }])).toEqual({ id: 'monthly' })
-    expect(internals.primaryWindow([])).toBeUndefined()
+  it('reports the effective allowance from the tightest window, not the first', () => {
+    const session = { id: 'session', usedFraction: 0, resetsAt: '2026-12-20T17:00:00.000Z' }
+    const weekly = { id: 'weekly', usedFraction: 1, resetsAt: '2026-12-21T00:00:00.000Z' }
+    const summary = internals.quotaSummary([session, weekly])
+    expect(summary).toMatchObject({ usedFraction: 1, remaining: 0 })
+    expect(summary.gate).toBe(weekly)
+    expect(internals.quotaSummary([])).toBeUndefined()
+
+    // Ties wait for the later reset: access cannot resume until every binding
+    // window has rolled over.
+    const exhausted = { ...session, usedFraction: 1, resetsAt: '2026-12-25T00:00:00.000Z' }
+    expect(internals.quotaSummary([exhausted, weekly]).gate).toBe(exhausted)
+
+    // A less-used window never hides a tighter one.
+    const monthly = { id: 'monthly', usedFraction: 0.6, resetsAt: '2026-12-31T00:00:00.000Z' }
+    expect(internals.quotaSummary([session, monthly])).toMatchObject({ usedFraction: 0.6, remaining: 40 })
+
+    // A missing or invalid reset on a binding broader window uses that
+    // window's documented cadence, never a narrower window's known clock.
+    const noResetWeekly = { id: 'weekly', usedFraction: 1 }
+    const unknownSummary = internals.quotaSummary([{ ...session, usedFraction: 1 }, noResetWeekly])
+    expect(unknownSummary?.gate).toBe(noResetWeekly)
+    expect(internals.summaryHintOf(unknownSummary, t)).toBe('Quota exhausted · Resets every 7 days')
+    const badMonthly = { id: 'monthly', usedFraction: 1, resetsAt: 'whenever' }
+    const badSummary = internals.quotaSummary([
+      { ...session, usedFraction: 1 }, weekly, badMonthly,
+    ])
+    expect(badSummary?.gate).toBe(badMonthly)
+    expect(internals.summaryHintOf(badSummary, t)).toBe('Quota exhausted · Resets every 30 days')
+
+    // Over-range wire readings clamp to zero remaining in the effective layer.
+    expect(internals.quotaSummary([{ id: 'weekly', usedFraction: 1.2 }]))
+      .toMatchObject({ usedFraction: 1.2, remaining: 0 })
+  })
+
+  it('lets larger windows gate smaller ones without rewriting the larger number', () => {
+    const session = { id: 'session', usedFraction: 0, resetsAt: '2026-12-20T17:00:00.000Z' }
+    const weekly = { id: 'weekly', usedFraction: 1, resetsAt: '2026-12-21T00:00:00.000Z' }
+    const sessionQuota = internals.windowQuota([session, weekly], 'session')
+    expect(sessionQuota).toMatchObject({ usedFraction: 1, remaining: 0, blockedBy: 'weekly' })
+    expect(sessionQuota.gate).toBe(weekly)
+    expect(internals.windowQuota([session, weekly], 'weekly'))
+      .toMatchObject({ usedFraction: 1, remaining: 0 })
+
+    // An exhausted session does not make the weekly window unusable: its own
+    // remaining share stays what /balance reported.
+    const rawWeekly = { id: 'weekly', usedFraction: 0.3 }
+    const weeklyQuota = internals.windowQuota(
+      [{ id: 'session', usedFraction: 1 }, rawWeekly],
+      'weekly',
+    )
+    expect(weeklyQuota).toMatchObject({ usedFraction: 0.3, remaining: 70 })
+    expect(weeklyQuota.blockedBy).toBeUndefined()
+
+    // A monthly cap binds the weekly and session rows beneath it.
+    const monthly = { id: 'monthly', usedFraction: 0.9 }
+    expect(internals.windowQuota([monthly, rawWeekly], 'weekly'))
+      .toMatchObject({ remaining: 10, blockedBy: 'monthly' })
+    expect(internals.windowQuota([weekly], 'session')).toBeUndefined()
+  })
+
+  it('distinguishes a partial broader constraint from an exhausted limit', () => {
+    const session = { id: 'session', usedFraction: 0.2, resetsAt: '2026-12-20T17:00:00.000Z' }
+    const weekly = { id: 'weekly', usedFraction: 0.4, resetsAt: '2026-12-21T00:00:00.000Z' }
+    expect(internals.windowQuota([session, weekly], 'session'))
+      .toMatchObject({ remaining: 60, blockedBy: 'weekly' })
+    expect(internals.windowHintOf([session, weekly], 'session', t))
+      .toBe('Limited by weekly usage · Resets at ' + internals.formatClock(weekly.resetsAt))
+    expect(internals.windowHintOf([session, weekly], 'session', tZh))
+      .toBe('受周用量约束 · ' + internals.formatClock(weekly.resetsAt) + ' 重置')
+    expect(internals.windowHintOf([session, weekly], 'weekly', t))
+      .toBe('Resets at ' + internals.formatClock(weekly.resetsAt))
+
+    const exhausted = { id: 'weekly', usedFraction: 1, resetsAt: weekly.resetsAt }
+    expect(internals.windowHintOf([session, exhausted], 'session', t))
+      .toBe('Weekly limit reached · Resets at ' + internals.formatClock(weekly.resetsAt))
+    expect(internals.windowHintOf([session, exhausted], 'session', tZh))
+      .toBe('周用量已用尽 · ' + internals.formatClock(weekly.resetsAt) + ' 重置')
+
+    // Equal readings still attribute the row to the broader window when it
+    // decided the reset that lifts the cap.
+    const tiedWeek = { id: 'weekly', usedFraction: 0.3, resetsAt: '2026-12-21T00:00:00.000Z' }
+    const tiedSession = { id: 'session', usedFraction: 0.3, resetsAt: '2026-12-20T17:00:00.000Z' }
+    const tied = internals.windowQuota([tiedSession, tiedWeek], 'session')
+    expect(tied).toMatchObject({ remaining: 70, blockedBy: 'weekly' })
+    expect(tied?.gate).toBe(tiedWeek)
   })
 
   it('maps every failure onto localized copy, never the host message', () => {
@@ -321,6 +434,122 @@ describe('rendered seats', () => {
     expect(markup).not.toContain('dshoc-rail-bar')
   })
 
+  it('shows the effective quota, not a 100% session under an exhausted week', async () => {
+    // Captured from GET https://ollama.com/api/balance on 2026-12-20: the
+    // session window reports 100% left while the weekly window reports 0%.
+    const blocked = {
+      status: 'ok',
+      usage: {
+        fetchedAt: '2026-12-20T15:26:32.000Z',
+        session: { usage: 0, resetsAt: '2026-12-20T17:00:00.000Z' },
+        weekly: { usage: 1, resetsAt: '2026-12-21T00:00:00.000Z' },
+      },
+    }
+    const { module: instance } = loadBundle()
+    const rpc = rpcStub({ ok: true, value: blocked })
+    await instance.internals.store.read(rpc, { force: true })
+    const mount = mountClient(instance, rpc, translatorFor(instance))
+    const markup = renderToStaticMarkup(sidebarSeat(mount)({ wide: true }))
+    const clock = instance.internals.formatClock('2026-12-21T00:00:00.000Z')
+    expect(markup).toContain('0% left')
+    expect(markup).not.toContain('100% left')
+    expect(markup).toContain('style="width:0%"')
+    expect(markup).toContain('data-severity="critical"')
+    expect(markup).toContain('aria-label="Ollama Cloud quota: 0% left"')
+    expect(markup).toContain('Quota exhausted')
+    expect(markup).toContain('Resets at ' + clock)
+  })
+
+  it('marks the session meter as blocked by the weekly limit instead of 100% left', async () => {
+    const blocked = {
+      status: 'ok',
+      usage: {
+        fetchedAt: '2026-12-20T15:26:32.000Z',
+        session: { usage: 0, resetsAt: '2026-12-20T17:00:00.000Z' },
+        weekly: { usage: 1, resetsAt: '2026-12-21T00:00:00.000Z' },
+      },
+    }
+    const { module: instance } = loadBundle()
+    const rpc = rpcStub({ ok: true, value: blocked })
+    await instance.internals.store.read(rpc, { force: true })
+    const mount = mountClient(instance, rpc, translatorFor(instance))
+    const markup = renderToStaticMarkup(cardSeat(mount)({ provider: {}, keyConfigured: true }))
+    const clock = instance.internals.formatClock('2026-12-21T00:00:00.000Z')
+    expect(markup).toContain('aria-label="Session usage: 0% left"')
+    expect(markup).toContain('aria-label="Weekly usage: 0% left"')
+    expect(markup).toContain('Weekly limit reached')
+    expect(markup).toContain('aria-describedby=')
+    expect(markup).toContain('Resets at ' + clock)
+    expect(markup).not.toContain('100% left')
+    expect(markup).not.toContain('Limited by weekly usage')
+  })
+
+  it('says limited by, not limit reached, while the weekly window still has allowance', async () => {
+    const partial = {
+      status: 'ok',
+      usage: {
+        fetchedAt: '2026-12-20T15:26:32.000Z',
+        session: { usage: 0.2, resetsAt: '2026-12-20T17:00:00.000Z' },
+        weekly: { usage: 0.4, resetsAt: '2026-12-21T00:00:00.000Z' },
+      },
+    }
+    const { module: instance } = loadBundle()
+    const rpc = rpcStub({ ok: true, value: partial })
+    await instance.internals.store.read(rpc, { force: true })
+    const mount = mountClient(instance, rpc, translatorFor(instance))
+    const markup = renderToStaticMarkup(cardSeat(mount)({ provider: {}, keyConfigured: true }))
+    expect(markup).toContain('aria-label="Session usage: 60% left"')
+    expect(markup).toContain('Limited by weekly usage')
+    expect(markup).not.toContain('Weekly limit reached')
+  })
+
+  it('renders the opened sidebar panel from the same effective numbers', async () => {
+    const blocked = {
+      status: 'ok',
+      usage: {
+        fetchedAt: '2026-12-20T15:26:32.000Z',
+        session: { usage: 0, resetsAt: '2026-12-20T17:00:00.000Z' },
+        weekly: { usage: 1, resetsAt: '2026-12-21T00:00:00.000Z' },
+      },
+    }
+    const { module: instance } = loadBundle()
+    await instance.internals.store.read(rpcStub({ ok: true, value: blocked }), { force: true })
+    const snapshot = instance.internals.store.getSnapshot()
+    const windows = (snapshot.usage as { windows: Array<Record<string, unknown>> }).windows
+    const markup = renderToStaticMarkup(React.createElement(instance.internals.SidebarQuotaPanel, {
+      t: translatorFor(instance),
+      state: snapshot,
+      windows,
+      ctx: {},
+    }))
+    expect(markup).toContain('Cloud usage')
+    expect(markup).toContain('aria-label="Session usage: 0% left"')
+    expect(markup).toContain('Weekly limit reached')
+    expect(markup).not.toContain('100% left')
+  })
+
+  it('shows an exhausted rail with the exhaustion and reset in its accessible name', async () => {
+    const blocked = {
+      status: 'ok',
+      usage: {
+        fetchedAt: '2026-12-20T15:26:32.000Z',
+        session: { usage: 0, resetsAt: '2026-12-20T17:00:00.000Z' },
+        weekly: { usage: 1, resetsAt: '2026-12-21T00:00:00.000Z' },
+      },
+    }
+    const { module: instance } = loadBundle()
+    const rpc = rpcStub({ ok: true, value: blocked })
+    await instance.internals.store.read(rpc, { force: true })
+    const mount = mountClient(instance, rpc, translatorFor(instance))
+    const markup = renderToStaticMarkup(sidebarSeat(mount)({ wide: false }))
+    const clock = instance.internals.formatClock('2026-12-21T00:00:00.000Z')
+    expect(markup).toContain('style="width:0%"')
+    expect(markup).toContain('data-severity="critical"')
+    expect(markup).toContain('0%')
+    expect(markup).toContain('aria-label="Ollama Cloud quota: 0% left · Quota exhausted · Resets at ' + clock + '"')
+    expect(markup).not.toContain('100%')
+  })
+
   it('keeps only the mini bar and its number in the collapsed rail', async () => {
     const { module: instance } = loadBundle()
     const rpc = rpcStub({ ok: true, value: READY })
@@ -330,9 +559,11 @@ describe('rendered seats', () => {
     expect(markup).toContain('dshoc-rail-bar')
     expect(markup).toContain('style="width:10.9%"')
     expect(markup).toContain('10.9%')
-    // Text would not fit the 56px rail, so the label is carried by the title.
+    // Text would not fit the 56px rail, so the label and reset hint are
+    // carried by the button's accessible name/title instead.
     expect(markup).not.toContain('dshoc-sidebar-head')
-    expect(markup).not.toContain('Resets at')
+    expect(markup).not.toContain('dshoc-sidebar-hint-line')
+    expect(markup).toContain('aria-label="Ollama Cloud quota: 10.9% left · Resets at ')
   })
 
   it('shows a neutral, empty bar while no window has been read yet', async () => {

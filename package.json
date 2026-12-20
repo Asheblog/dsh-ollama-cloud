@@ -1,6 +1,6 @@
 {
   "name": "dsh-ollama-cloud",
-  "version": "0.5.5",
+  "version": "0.5.7",
   "description": "Ollama Cloud provider for DeepSeek Harness: one-click provider setup with per-model reasoning-effort control, a self-updating model catalog from the configured endpoint, and account usage in the Models page and sidebar.",
   "type": "module",
   "license": "MIT",
@@ -75,7 +75,10 @@
         "0.2.2-rc.1": "incompatible",
         "0.2.2-rc.3": "incompatible",
         "0.2.3-alpha.2": "incompatible",
-        "0.3.0-rc.1": "compatible"
+        "0.3.0-rc.1": "compatible",
+        "0.3.0-rc.2": "compatible",
+        "0.3.0-rc.3": "compatible",
+        "0.3.0-rc.4": "compatible"
       }
     }
   },
@@ -138,19 +141,19 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.2.0",
-    "@deepseek-ai/cordis-plugin-loader": "1.2.0",
-    "@deepseek-ai/dsh-attachment": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-launch-environment": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-timeout": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-web": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-web-app": "0.3.0-rc.1",
-    "@deepseek-ai/schemastery": "3.20.0",
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.1",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-launch-environment": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-timeout": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-web": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-web-app": "0.3.0-rc.4",
+    "@deepseek-ai/schemastery": "3.20.1",
     "@types/node": "^22.20.4",
     "react": "18.3.1",
     "react-dom": "18.3.1",
